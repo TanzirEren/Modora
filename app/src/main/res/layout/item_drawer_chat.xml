@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="44dp"
+    android:background="@drawable/bg_ripple_row"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="10dp"
+    android:paddingEnd="2dp">
+
+    <ImageView
+        android:id="@+id/ivPin"
+        android:layout_width="14dp"
+        android:layout_height="14dp"
+        android:layout_marginEnd="8dp"
+        android:src="@drawable/ic_pin"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/tvName"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="@color/obsidian"
+        android:textSize="14sp" />
+
+    <ImageButton
+        android:id="@+id/btnMore"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
+        android:background="@null"
+        android:padding="9dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_more" />
+</LinearLayout>

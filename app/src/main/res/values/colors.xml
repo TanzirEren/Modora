@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="off_white">#FDFCF8</color>
+    <color name="nude">#E3DBCC</color>
+    <color name="nude_soft">#F3EFE6</color>
+    <color name="obsidian">#101010</color>
+    <color name="ink_soft">#6E6A62</color>
+    <color name="danger">#B3261E</color>
+    <color name="white">#FFFFFF</color>
+</resources>

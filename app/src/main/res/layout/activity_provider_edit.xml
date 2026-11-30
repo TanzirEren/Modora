@@ -1,0 +1,220 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/off_white"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp">
+
+        <ImageButton
+            android:id="@+id/btnBack"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_circle_btn"
+            android:padding="11dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_back" />
+
+        <TextView
+            android:id="@+id/tvHeader"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="14dp"
+            android:layout_weight="1"
+            android:text="Add provider"
+            android:textSize="17sp" />
+
+        <TextView
+            android:id="@+id/btnPreset"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_button_soft"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:text="Presets"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <androidx.core.widget.NestedScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView style="@style/FieldLabel" android:text="Provider name" />
+            <EditText
+                android:id="@+id/etName"
+                style="@style/FieldInput"
+                android:hint="e.g. OpenRouter"
+                android:inputType="text" />
+
+            <TextView style="@style/FieldLabel" android:text="API format" />
+            <com.google.android.material.button.MaterialButtonToggleGroup
+                android:id="@+id/toggleType"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:selectionRequired="true"
+                app:singleSelection="true">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTypeOpenAi"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="OpenAI-compatible"
+                    android:textAllCaps="false"
+                    android:textSize="12.5sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTypeAnthropic"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Anthropic"
+                    android:textAllCaps="false"
+                    android:textSize="12.5sp" />
+            </com.google.android.material.button.MaterialButtonToggleGroup>
+
+            <TextView style="@style/FieldLabel" android:text="Base URL" />
+            <EditText
+                android:id="@+id/etBase"
+                style="@style/FieldInput"
+                android:hint="https://api.example.com/v1"
+                android:inputType="textUri" />
+
+            <TextView style="@style/FieldLabel" android:text="API keys (one per line, auto-switches when a key hits its limit)" />
+            <EditText
+                android:id="@+id/etKeys"
+                style="@style/FieldInput"
+                android:gravity="top|start"
+                android:hint="sk-...\nsk-..."
+                android:inputType="textMultiLine"
+                android:minLines="3" />
+
+            <TextView style="@style/FieldLabel" android:text="Model IDs (optional, one per line)" />
+            <EditText
+                android:id="@+id/etModelsManual"
+                style="@style/FieldInput"
+                android:gravity="top|start"
+                android:hint="model-a\nmodel-b"
+                android:inputType="textMultiLine"
+                android:minLines="3" />
+
+            <TextView
+                android:id="@+id/btnFetch"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_button"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="Fetch models"
+                android:textColor="@color/off_white"
+                android:textSize="14sp" />
+
+            <ProgressBar
+                android:id="@+id/progress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:indeterminate="true"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvFetchStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="@color/ink_soft"
+                android:textSize="12.5sp" />
+
+            <LinearLayout
+                android:id="@+id/modelsBox"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <EditText
+                    android:id="@+id/etFilter"
+                    style="@style/FieldInput"
+                    android:hint="Filter models"
+                    android:inputType="text" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btnAll"
+                        style="@style/ChipButton"
+                        android:text="Select all" />
+
+                    <TextView
+                        android:id="@+id/btnFree"
+                        style="@style/ChipButton"
+                        android:layout_marginStart="8dp"
+                        android:text="Select free" />
+
+                    <TextView
+                        android:id="@+id/btnNone"
+                        style="@style/ChipButton"
+                        android:layout_marginStart="8dp"
+                        android:text="Clear" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvCount"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:textColor="@color/ink_soft"
+                    android:textSize="12sp" />
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvModels"
+                    android:layout_width="match_parent"
+                    android:layout_height="340dp"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_field"
+                    android:nestedScrollingEnabled="true"
+                    android:padding="4dp" />
+            </LinearLayout>
+        </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
+
+    <TextView
+        android:id="@+id/btnSave"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_margin="16dp"
+        android:background="@drawable/bg_button"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:text="Save provider"
+        android:textColor="@color/off_white"
+        android:textSize="15sp" />
+</LinearLayout>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="Theme.Modora" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">@color/obsidian</item>
+        <item name="colorOnPrimary">@color/off_white</item>
+        <item name="colorSurface">@color/off_white</item>
+        <item name="colorOnSurface">@color/obsidian</item>
+        <item name="colorOutline">@color/nude</item>
+        <item name="android:windowBackground">@color/off_white</item>
+        <item name="android:statusBarColor">@color/off_white</item>
+        <item name="android:navigationBarColor">@color/off_white</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:fontFamily">sans-serif-light</item>
+        <item name="android:textColor">@color/obsidian</item>
+        <item name="android:textColorHint">@color/ink_soft</item>
+    </style>
+</resources>
