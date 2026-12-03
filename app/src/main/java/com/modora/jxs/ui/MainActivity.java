@@ -30,10 +30,16 @@ import androidx.core.view.GravityCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.recyclerview.widget.SimpleItemAnimator;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.modora.jxs.ModoraApp;
 import com.modora.jxs.R;
+import com.modora.jxs.agent.AgentPrompt;
+import com.modora.jxs.agent.Content;
+import com.modora.jxs.agent.Results;
+import com.modora.jxs.agent.ToolCall;
+import com.modora.jxs.agent.ToolRunner;
 import com.modora.jxs.ai.AttachUtil;
 import com.modora.jxs.ai.ChatEngine;
 import com.modora.jxs.ai.ChatMsg;
@@ -46,18 +52,24 @@ import com.modora.jxs.data.ProviderEntity;
 import com.modora.jxs.data.SessionEntity;
 import com.modora.jxs.util.ActionSheet;
 import com.modora.jxs.util.Dialogs;
+import com.modora.jxs.util.ExtraDb;
+import com.modora.jxs.util.MsgMeta;
 import com.modora.jxs.util.PermissionHelper;
 import com.modora.jxs.util.Prefs;
 import com.modora.jxs.util.Ui;
+import com.modora.jxs.util.Workspace;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 
 import io.noties.markwon.Markwon;
@@ -78,15 +90,26 @@ public class MainActivity extends AppCompatActivity {
     private Markwon markwon;
 
     private final List<AttachUtil.Att> pending = new ArrayList<>();
-    private final List<MessageEntity> msgs = new ArrayList<>();
+    private final List<MessageEntity> msgs = new ArrayList<>();      // everything, incl. tool messages
+    private final List<MessageEntity> display = new ArrayList<>();   // what the list shows
+    private final Map<Long, List<Results.Item>> resMap = new HashMap<>();
     private volatile long sessionId = 0;
     private volatile String sessionTitle = "New chat";
+    private volatile File workspace;
+
+    // streaming + agent loop state
     private ChatEngine.Handle handle;
-    private boolean streaming;
+    private boolean streaming, agentRunning, allowAll, flushScheduled, stick = true;
     private MessageEntity aiMsg;
     private final StringBuilder sb = new StringBuilder();
-    private boolean flushScheduled;
-    private boolean stick = true;
+    private final StringBuilder reasoning = new StringBuilder();
+    private long streamStartMs, lastReasonUi;
+    private int runId, agentSteps;
+    private String mode = "build";
+    private ToolRunner.Env currentEnv;
+    private ProviderEntity curProvider;
+    private String curModel = "";
+
     private long editingId = 0;
     private final Set<Long> expanded = new HashSet<>();
     private String query = "";
@@ -101,6 +124,22 @@ public class MainActivity extends AppCompatActivity {
             if (stick) scrollToEnd();
         }
     };
+
+    private final Runnable tickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!streaming) return;
+            if (sb.length() == 0) {
+                long s = (System.currentTimeMillis() - streamStartMs) / 1000;
+                adapter.setStatus(reasoning.length() > 0 ? "Thinking... " + s + "s" : "Waiting for the model... " + s + "s", tail(reasoning));
+            }
+            ModoraApp.MAIN.postDelayed(this, 800);
+        }
+    };
+
+    private static String tail(StringBuilder b) {
+        return b.length() > 280 ? b.substring(b.length() - 280) : b.toString();
+    }
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -127,11 +166,17 @@ public class MainActivity extends AppCompatActivity {
         editBanner = findViewById(R.id.editBanner);
 
         rv.setLayoutManager(new LinearLayoutManager(this));
+        rv.setItemAnimator(null);
         adapter = new MessageAdapter(markwon, new MessageAdapter.Listener() {
             @Override public void onUserLong(MessageEntity m) { showUserActions(m); }
             @Override public void onCopy(MessageEntity m) { copy(m.content); }
             @Override public void onShare(MessageEntity m) { shareText(m.content); }
             @Override public void onRegen(MessageEntity m) { regenerateFromAi(m); }
+            @Override public void openCode(String title, String lang, String code, String mode, String savePath) {
+                openCodeSheet(title, lang, code, mode, savePath);
+            }
+            @Override public void openTool(Content.Seg seg, Results.Item result) { showTool(seg, result); }
+            @Override public void copy(String text) { MainActivity.this.copy(text); }
         });
         rv.setAdapter(adapter);
         rv.addOnScrollListener(new RecyclerView.OnScrollListener() {
@@ -166,21 +211,23 @@ public class MainActivity extends AppCompatActivity {
             refreshModelPill();
         }));
         btnSend.setOnClickListener(v -> onSendClick());
-        findViewById(R.id.btnPlus).setOnClickListener(v -> ActionSheet.show(this, null,
-                new String[]{"Photo", "File (APK, code, text)", "Saved prompts"},
-                new int[]{R.drawable.ic_image, R.drawable.ic_file, R.drawable.ic_bookmark},
-                i -> {
-                    if (i == 0) picker.launch("image/*");
-                    else if (i == 1) picker.launch("*/*");
-                    else showSavedPrompts();
-                }));
+        findViewById(R.id.btnPlus).setOnClickListener(v -> showPlusMenu());
         findViewById(R.id.btnSettings).setOnClickListener(v -> {
             drawer.closeDrawer(GravityCompat.START);
             startActivity(new Intent(this, SettingsActivity.class));
         });
-        findViewById(R.id.btnProfile).setOnClickListener(v ->
-                Ui.toast(this, "Profile and personalization arrive in step 6"));
-        findViewById(R.id.btnToken).setOnClickListener(v -> showTokens());
+        findViewById(R.id.btnProfile).setOnClickListener(v -> {
+            drawer.closeDrawer(GravityCompat.START);
+            startActivity(new Intent(this, ProfileActivity.class));
+        });
+        findViewById(R.id.btnToken).setOnClickListener(v -> {
+            drawer.closeDrawer(GravityCompat.START);
+            startActivity(new Intent(this, TokenActivity.class));
+        });
+        findViewById(R.id.btnArtifacts).setOnClickListener(v -> {
+            drawer.closeDrawer(GravityCompat.START);
+            startActivity(new Intent(this, ArtifactsActivity.class));
+        });
 
         etSearch.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b2, int c) {}
@@ -211,6 +258,7 @@ public class MainActivity extends AppCompatActivity {
         super.onResume();
         adapter.setTextSp(Prefs.textSp());
         refreshModelPill();
+        refreshTitle();
     }
 
     // ------------------------------------------------------------------ helpers
@@ -220,8 +268,12 @@ public class MainActivity extends AppCompatActivity {
         tvModel.setText(m.isEmpty() ? "Select model" : m);
     }
 
+    private void refreshTitle() {
+        tvTitle.setText(sessionTitle + ("plan".equals(Prefs.mode()) ? "  (Plan mode)" : ""));
+    }
+
     private void updateEmpty() {
-        boolean empty = msgs.isEmpty();
+        boolean empty = display.isEmpty();
         emptyState.setVisibility(empty ? View.VISIBLE : View.GONE);
         rv.setVisibility(empty ? View.INVISIBLE : View.VISIBLE);
     }
@@ -230,10 +282,32 @@ public class MainActivity extends AppCompatActivity {
         rv.post(() -> { if (adapter.getItemCount() > 0) rv.scrollToPosition(adapter.getItemCount() - 1); });
     }
 
+    /** Splits the stored messages into visible messages and the tool results that belong to each reply. */
+    private void rebuildDisplay() {
+        display.clear();
+        resMap.clear();
+        MessageEntity lastAi = null;
+        long latestTasks = -1;
+        for (MessageEntity m : msgs) {
+            if ("tool".equals(m.role)) {
+                if (lastAi != null) resMap.put(lastAi.id, Results.parse(m.content));
+                continue;
+            }
+            display.add(m);
+            if ("assistant".equals(m.role)) {
+                lastAi = m;
+                if (m.content != null && m.content.contains("update_tasks")) latestTasks = m.id;
+            } else {
+                lastAi = null;
+            }
+        }
+        adapter.setData(display, resMap, latestTasks);
+    }
+
     private void setMsgs(List<MessageEntity> list) {
         msgs.clear();
         msgs.addAll(list);
-        adapter.setItems(msgs);
+        rebuildDisplay();
         updateEmpty();
         stick = true;
         scrollToEnd();
@@ -263,7 +337,20 @@ public class MainActivity extends AppCompatActivity {
         return t.isEmpty() ? "New chat" : t;
     }
 
-    /** Resolves the selected provider+model (or the first enabled one) off the main thread. */
+    /** Projects share one workspace; every other chat gets its own folder. */
+    private File workspaceFor(AppDb db, long sid) {
+        SessionEntity s = db.sessions().get(sid);
+        String slug = "chat-" + sid;
+        if (s != null && s.projectId != 0) {
+            for (ProjectEntity p : db.projects().all()) {
+                if (p.id == s.projectId) { slug = "project-" + Workspace.slug(p.name); break; }
+            }
+        }
+        File ws = Workspace.dir(slug);
+        workspace = ws;
+        return ws;
+    }
+
     private void withSelection(BiConsumer<ProviderEntity, String> ok) {
         ModoraApp.IO.execute(() -> {
             AppDb db = ModoraApp.db();
@@ -293,10 +380,28 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    // ------------------------------------------------------------------ send / stream
+    private void showPlusMenu() {
+        final boolean plan = "plan".equals(Prefs.mode());
+        ActionSheet.show(this, null,
+                new String[]{"Photo", "File (APK, code, text)", "Saved prompts",
+                        plan ? "Switch to Build mode (agent tools on)" : "Switch to Plan mode (no tools)"},
+                new int[]{R.drawable.ic_image, R.drawable.ic_file, R.drawable.ic_bookmark, R.drawable.ic_terminal},
+                i -> {
+                    if (i == 0) picker.launch("image/*");
+                    else if (i == 1) picker.launch("*/*");
+                    else if (i == 2) showSavedPrompts();
+                    else {
+                        Prefs.setMode(plan ? "build" : "plan");
+                        refreshTitle();
+                        Ui.toast(this, plan ? "Build mode: the agent can use tools" : "Plan mode: planning only, no tools");
+                    }
+                });
+    }
+
+    // ------------------------------------------------------------------ send / stream / agent loop
 
     private void onSendClick() {
-        if (streaming) { stopStream(); return; }
+        if (agentRunning || streaming) { stopAll(); return; }
         final String text = input.getText().toString().trim();
         if (text.isEmpty() && pending.isEmpty()) return;
         withSelection((p, model) -> doSend(text, p, model));
@@ -308,6 +413,13 @@ public class MainActivity extends AppCompatActivity {
         input.setText("");
         clearAttachments();
         clearEditing();
+        runId++;
+        agentSteps = 0;
+        allowAll = false;
+        agentRunning = true;
+        mode = Prefs.mode();
+        setSendMode(true);
+        final int myRun = runId;
         ModoraApp.IO.execute(() -> {
             AppDb db = ModoraApp.db();
             long now = System.currentTimeMillis();
@@ -331,8 +443,9 @@ public class MainActivity extends AppCompatActivity {
             db.sessions().touch(sessionId, now);
             final List<MessageEntity> all = db.messages().bySession(sessionId);
             ModoraApp.MAIN.post(() -> {
+                if (myRun != runId) return;
                 setMsgs(all);
-                tvTitle.setText(sessionTitle);
+                refreshTitle();
                 refreshDrawer();
                 beginAssistant(p, model);
             });
@@ -340,8 +453,13 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void beginAssistant(final ProviderEntity p, final String model) {
+        curProvider = p;
+        curModel = model;
+        final int myRun = runId;
         ModoraApp.IO.execute(() -> {
             AppDb db = ModoraApp.db();
+            File ws = workspaceFor(db, sessionId);
+            final String sys = AgentPrompt.build(mode, ws);
             MessageEntity a = new MessageEntity();
             a.sessionId = sessionId;
             a.role = "assistant";
@@ -352,26 +470,48 @@ public class MainActivity extends AppCompatActivity {
             final long newId = a.id;
             final List<MessageEntity> all = db.messages().bySession(sessionId);
             ModoraApp.MAIN.post(() -> {
+                if (myRun != runId) return;
                 setMsgs(all);
                 aiMsg = null;
                 for (MessageEntity m : msgs) if (m.id == newId) aiMsg = m;
-                if (aiMsg == null) return;
+                if (aiMsg == null) { endAgent(); return; }
                 streaming = true;
+                agentRunning = true;
                 sb.setLength(0);
+                reasoning.setLength(0);
+                streamStartMs = System.currentTimeMillis();
                 adapter.setStreamingId(newId);
                 setSendMode(true);
+                ModoraApp.MAIN.postDelayed(tickRunnable, 600);
                 List<ChatMsg> hist = buildHistory(aiMsg);
-                handle = ChatEngine.stream(p, model, Prefs.systemPrompt(), hist, new ChatEngine.Callback() {
+                handle = ChatEngine.stream(p, model, sys, hist, new ChatEngine.Callback() {
                     @Override public void onToken(String t) {
-                        if (!streaming) return;
+                        if (myRun != runId || !streaming) return;
                         sb.append(t);
                         if (!flushScheduled) {
                             flushScheduled = true;
-                            ModoraApp.MAIN.postDelayed(flush, 60);
+                            ModoraApp.MAIN.postDelayed(flush, sb.length() > 6000 ? 140 : 70);
                         }
                     }
-                    @Override public void onDone(int tin, int tout) { finishStream(tin, tout, null); }
-                    @Override public void onError(String message) { finishStream(0, 0, message); }
+                    @Override public void onReasoning(String t) {
+                        if (myRun != runId || !streaming) return;
+                        reasoning.append(t);
+                        long now = System.currentTimeMillis();
+                        if (sb.length() == 0 && now - lastReasonUi > 350) {
+                            lastReasonUi = now;
+                            adapter.setStatus("Thinking... " + (now - streamStartMs) / 1000 + "s", tail(reasoning));
+                        }
+                    }
+                    @Override public void onDone(int tin, int tout, String timing, long first) {
+                        if (myRun != runId) return;
+                        MessageEntity m = finishStream(tin, tout, null, timing, first);
+                        afterAssistant(m, myRun);
+                    }
+                    @Override public void onError(String message) {
+                        if (myRun != runId) return;
+                        finishStream(0, 0, message, "", 0);
+                        endAgent();
+                    }
                 });
             });
         });
@@ -379,56 +519,180 @@ public class MainActivity extends AppCompatActivity {
 
     private List<ChatMsg> buildHistory(MessageEntity exclude) {
         List<ChatMsg> out = new ArrayList<>();
+        int totalTool = 0, seenTool = 0;
+        for (MessageEntity m : msgs) if ("tool".equals(m.role)) totalTool++;
         for (MessageEntity m : msgs) {
             if (m == exclude) continue;
-            boolean noText = m.content == null || m.content.isEmpty();
-            boolean noAtt = m.attachments == null || m.attachments.isEmpty();
-            if (noText && noAtt) continue;
-            ChatMsg c = new ChatMsg(m.role, m.content == null ? "" : m.content);
-            c.atts = AttachUtil.parse(m.attachments);
+            String role = m.role;
+            String content = m.content == null ? "" : m.content;
+            List<AttachUtil.Att> atts = AttachUtil.parse(m.attachments);
+            if ("tool".equals(role)) {
+                seenTool++;
+                role = "user";
+                if (totalTool - seenTool >= 3) { // older tool output is shortened to save context
+                    content = Results.trim(content, 500);
+                    atts = new ArrayList<>();
+                }
+            }
+            if (content.isEmpty() && atts.isEmpty()) continue;
+            ChatMsg c = new ChatMsg(role, content);
+            c.atts = atts;
             out.add(c);
         }
         return out;
     }
 
-    private void stopStream() {
-        if (handle != null) handle.cancel();
-        int est = 0;
-        for (MessageEntity m : msgs) if (m.content != null) est += m.content.length();
-        finishStream(est / 4, sb.length() / 4, null);
+    /** Stops everything: the stream, the tool loop and any waiting dialog. */
+    private void stopAll() {
+        runId++;
+        if (currentEnv != null) currentEnv.cancelled = true;
+        if (streaming) {
+            if (handle != null) handle.cancel();
+            int est = 0;
+            for (MessageEntity m : msgs) if (m.content != null) est += m.content.length();
+            finishStream(est / 4, sb.length() / 4, null, "", 0);
+        }
+        endAgent();
     }
 
-    private void finishStream(int tin, int tout, String err) {
+    private void endAgent() {
+        agentRunning = false;
+        currentEnv = null;
+        adapter.setBusyId(-1);
+        setSendMode(streaming);
+    }
+
+    private MessageEntity finishStream(int tin, int tout, String err, String timing, long first) {
         ModoraApp.MAIN.removeCallbacks(flush);
+        ModoraApp.MAIN.removeCallbacks(tickRunnable);
         flushScheduled = false;
         final MessageEntity m = aiMsg;
-        if (m == null || !streaming) return;
+        if (m == null || !streaming) return null;
         streaming = false;
         handle = null;
         aiMsg = null;
-        setSendMode(false);
         final String full = sb.toString();
         if (full.isEmpty() && err == null) { // stopped before any text arrived
             msgs.remove(m);
             adapter.setStreamingId(-1);
-            adapter.setItems(msgs);
+            rebuildDisplay();
             updateEmpty();
             ModoraApp.IO.execute(() -> ModoraApp.db().messages().delete(m));
-            return;
+            return null;
         }
         m.content = full;
         m.tokensIn = tin;
         m.tokensOut = tout;
         m.error = err;
+        if (timing != null && !timing.isEmpty()) m.attachments = MsgMeta.make(timing);
         adapter.setStreamingId(-1);
-        adapter.refresh(m);
+        rebuildDisplay();
         final long sid = sessionId;
+        final ProviderEntity p = curProvider;
+        final String model = curModel;
+        final long ttft = first;
         ModoraApp.IO.execute(() -> {
             AppDb db = ModoraApp.db();
             db.messages().update(m);
             db.sessions().touch(sid, System.currentTimeMillis());
+            if (p != null && err == null) ExtraDb.get().addUsage(p.id, model, tin, tout, ttft);
         });
         refreshDrawer();
+        return m;
+    }
+
+    private void afterAssistant(MessageEntity m, int myRun) {
+        if (m == null || myRun != runId) { endAgent(); return; }
+        if (!"build".equals(mode)) { endAgent(); return; }
+        List<ToolCall> calls = new ArrayList<>();
+        for (Content.Seg s : Content.parse(m.content)) if (s.type == Content.TOOL && s.closed && s.tool.name != null) calls.add(s.tool);
+        if (calls.isEmpty()) { endAgent(); return; }
+        if (agentSteps >= Prefs.maxSteps()) {
+            Ui.toast(this, "Reached the agent step limit (" + Prefs.maxSteps() + "). Send a message to continue.");
+            endAgent();
+            return;
+        }
+        agentSteps++;
+        runTools(m, calls, myRun);
+    }
+
+    private void runTools(final MessageEntity m, final List<ToolCall> calls, final int myRun) {
+        adapter.setBusyId(m.id);
+        final ToolRunner.Env env = new ToolRunner.Env();
+        env.ctx = getApplicationContext();
+        env.sessionId = sessionId;
+        env.confirm = Prefs.autoApprove() || allowAll ? null : this::confirmBlocking;
+        currentEnv = env;
+        final long sid = sessionId;
+        ModoraApp.IO.execute(() -> {
+            AppDb db = ModoraApp.db();
+            env.ws = workspaceFor(db, sid);
+            List<ToolRunner.Result> rs = new ArrayList<>();
+            List<AttachUtil.Att> atts = new ArrayList<>();
+            for (ToolCall c : calls) {
+                if (env.cancelled) break;
+                ToolRunner.Result r = ToolRunner.run(env, c);
+                rs.add(r);
+                atts.addAll(r.atts);
+            }
+            MessageEntity t = new MessageEntity();
+            t.sessionId = sid;
+            t.role = "tool";
+            t.content = Results.format(rs);
+            t.attachments = AttachUtil.toJson(atts);
+            t.createdAt = System.currentTimeMillis();
+            t.model = "";
+            db.messages().insert(t);
+            final List<MessageEntity> all = db.messages().bySession(sid);
+            ModoraApp.MAIN.post(() -> {
+                if (myRun != runId) return;
+                adapter.setBusyId(-1);
+                setMsgs(all);
+                if (env.cancelled) endAgent(); else beginAssistant(curProvider, curModel);
+            });
+        });
+    }
+
+    /** Called from the tool thread: asks the user and waits. */
+    private boolean confirmBlocking(final String title, final String detail) {
+        final boolean[] res = {false};
+        final CountDownLatch latch = new CountDownLatch(1);
+        ModoraApp.MAIN.post(() -> new MaterialAlertDialogBuilder(MainActivity.this)
+                .setTitle(title)
+                .setMessage(detail)
+                .setPositiveButton("Allow", (d, w) -> { res[0] = true; latch.countDown(); })
+                .setNeutralButton("Allow all", (d, w) -> { allowAll = true; res[0] = true; latch.countDown(); })
+                .setNegativeButton("Deny", (d, w) -> latch.countDown())
+                .setOnCancelListener(d -> latch.countDown())
+                .show());
+        try { latch.await(180, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+        return res[0];
+    }
+
+    // ------------------------------------------------------------------ code / tool viewers
+
+    private void openCodeSheet(String title, String lang, String code, String mode, String savePath) {
+        File save = null;
+        if (savePath != null && workspace != null) {
+            try { save = Workspace.resolve(workspace, savePath); } catch (Exception ignored) {}
+        }
+        CodeSheet.show(this, title, lang, code, mode, save);
+    }
+
+    private void showTool(Content.Seg seg, Results.Item r) {
+        ToolCall c = seg.tool;
+        String path = c.attr("path", "");
+        if ("write_file".equals(c.name) && !path.isEmpty()) {
+            openCodeSheet(path, Workspace.ext(path), c.body, "write", path);
+            return;
+        }
+        StringBuilder sb2 = new StringBuilder("Arguments\n");
+        for (Map.Entry<String, String> e : c.attrs.entrySet()) sb2.append("  ").append(e.getKey()).append(" = ").append(e.getValue()).append('\n');
+        if (!c.body.isEmpty()) sb2.append("\nBody\n").append(c.body).append('\n');
+        sb2.append("\nResult");
+        if (r == null) sb2.append("\n(none yet)");
+        else sb2.append(r.ok ? " (ok)\n" : " (error)\n").append(r.text);
+        CodeSheet.show(this, c.name, "", sb2.toString(), "read", null);
     }
 
     // ------------------------------------------------------------------ message actions
@@ -458,17 +722,26 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void regenerateFromUser(final MessageEntity userMsg) {
-        if (streaming) { Ui.toast(this, "Stop the current reply first"); return; }
-        withSelection((p, model) -> ModoraApp.IO.execute(() -> {
-            AppDb db = ModoraApp.db();
-            db.messages().deleteAfter(sessionId, userMsg.id);
-            final List<MessageEntity> all = db.messages().bySession(sessionId);
-            ModoraApp.MAIN.post(() -> { setMsgs(all); beginAssistant(p, model); });
-        }));
+        if (streaming || agentRunning) { Ui.toast(this, "Stop the current run first"); return; }
+        withSelection((p, model) -> {
+            runId++;
+            agentSteps = 0;
+            allowAll = false;
+            agentRunning = true;
+            mode = Prefs.mode();
+            setSendMode(true);
+            final int myRun = runId;
+            ModoraApp.IO.execute(() -> {
+                AppDb db = ModoraApp.db();
+                db.messages().deleteAfter(sessionId, userMsg.id);
+                final List<MessageEntity> all = db.messages().bySession(sessionId);
+                ModoraApp.MAIN.post(() -> { if (myRun != runId) return; setMsgs(all); beginAssistant(p, model); });
+            });
+        });
     }
 
     private void startEditing(MessageEntity m) {
-        if (streaming) { Ui.toast(this, "Stop the current reply first"); return; }
+        if (streaming || agentRunning) { Ui.toast(this, "Stop the current run first"); return; }
         editingId = m.id;
         input.setText(m.content == null ? "" : m.content);
         input.setSelection(input.getText().length());
@@ -590,10 +863,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void newChat() {
-        if (streaming) stopStream();
+        if (streaming || agentRunning) stopAll();
         sessionId = 0;
         sessionTitle = "New chat";
-        tvTitle.setText(sessionTitle);
+        workspace = null;
+        refreshTitle();
         clearComposer();
         setMsgs(new ArrayList<>());
         drawerAdapter.setCurrent(0);
@@ -601,16 +875,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void loadSession(final long id) {
-        if (streaming) stopStream();
+        if (streaming || agentRunning) stopAll();
         ModoraApp.IO.execute(() -> {
             AppDb db = ModoraApp.db();
             final SessionEntity s = db.sessions().get(id);
             if (s == null) return;
             final List<MessageEntity> list = db.messages().bySession(id);
+            workspaceFor(db, id);
             ModoraApp.MAIN.post(() -> {
                 sessionId = id;
                 sessionTitle = s.title;
-                tvTitle.setText(s.title);
+                refreshTitle();
                 clearComposer();
                 setMsgs(list);
                 drawerAdapter.setCurrent(id);
@@ -668,7 +943,7 @@ public class MainActivity extends AppCompatActivity {
                         final String t = text.trim();
                         if (t.isEmpty()) return;
                         s.title = t;
-                        if (s.id == sessionId) { sessionTitle = t; tvTitle.setText(t); }
+                        if (s.id == sessionId) { sessionTitle = t; refreshTitle(); }
                         ModoraApp.IO.execute(() -> { ModoraApp.db().sessions().update(s); refreshDrawer(); });
                     });
                     break;
@@ -750,6 +1025,7 @@ public class MainActivity extends AppCompatActivity {
             List<MessageEntity> list = ModoraApp.db().messages().bySession(s.id);
             StringBuilder md = new StringBuilder("# ").append(s.title).append("\n\n");
             for (MessageEntity m : list) {
+                if ("tool".equals(m.role)) continue;
                 md.append("user".equals(m.role) ? "**You**" : "**Modora**").append("\n\n")
                         .append(m.content == null ? "" : m.content).append("\n\n---\n\n");
             }
@@ -772,23 +1048,6 @@ public class MainActivity extends AppCompatActivity {
             ModoraApp.MAIN.post(() -> {
                 if (fp != null) Ui.toast(this, "Saved: " + fp); else shareText(text);
             });
-        });
-    }
-
-    private void showTokens() {
-        ModoraApp.IO.execute(() -> {
-            AppDb db = ModoraApp.db();
-            final long ti = db.messages().totalIn(), to = db.messages().totalOut();
-            final long si = sessionId == 0 ? 0 : db.messages().sessionIn(sessionId);
-            final long so = sessionId == 0 ? 0 : db.messages().sessionOut(sessionId);
-            ModoraApp.MAIN.post(() -> new MaterialAlertDialogBuilder(this)
-                    .setTitle("Token usage")
-                    .setMessage(String.format(Locale.US,
-                            "This chat\n   in: %,d   out: %,d\n\nAll chats\n   in: %,d   out: %,d\n\n"
-                                    + "Remaining balance depends on your provider; most APIs do not report it.",
-                            si, so, ti, to))
-                    .setPositiveButton("OK", null)
-                    .show());
         });
     }
 }

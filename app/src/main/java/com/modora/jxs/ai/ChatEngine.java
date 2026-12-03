@@ -6,11 +6,11 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.modora.jxs.ModoraApp;
 import com.modora.jxs.data.ProviderEntity;
+import com.modora.jxs.util.Net;
 
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -31,7 +31,9 @@ public final class ChatEngine {
 
     public interface Callback {
         void onToken(String text);
-        void onDone(int tokensIn, int tokensOut);
+        /** Reasoning / "thinking" text some models stream before the answer. */
+        void onReasoning(String text);
+        void onDone(int tokensIn, int tokensOut, String timing, long firstTokenMs);
         void onError(String message);
     }
 
@@ -47,10 +49,6 @@ public final class ChatEngine {
     }
 
     private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
-    private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.MINUTES)
-            .build();
     private static final Map<Long, Integer> KEY_POS = new ConcurrentHashMap<>();
 
     public static Handle stream(ProviderEntity p, String model, String system,
@@ -74,6 +72,7 @@ public final class ChatEngine {
             if (h.cancelled) return;
             final boolean anthropic = ProviderEntity.T_ANTHROPIC.equals(p.type);
             final String key = keys.get((start + n) % keys.size());
+            final Net.Timing timing = new Net.Timing();
             Request r0 = null;
             String body0 = "";
             try {
@@ -84,7 +83,7 @@ public final class ChatEngine {
                         : openAiBody(p, model, system, history);
                 body0 = body.toString();
                 String url;
-                Request.Builder rb = new Request.Builder();
+                Request.Builder rb = new Request.Builder().tag(Net.Timing.class, timing);
                 if (anthropic) {
                     url = base.endsWith("/v1") ? base + "/messages" : base + "/v1/messages";
                     rb.header("x-api-key", key).header("anthropic-version", "2023-06-01");
@@ -101,6 +100,7 @@ public final class ChatEngine {
             }
             final Request req = r0;
             final int estIn = body0.length() / 4;
+            final OkHttpClient client = Net.client(15, 300);
 
             EventSourceListener listener = new EventSourceListener() {
                 boolean got = false, finished = false;
@@ -110,18 +110,19 @@ public final class ChatEngine {
                 public void onEvent(EventSource es, String id, String type, String data) {
                     if (h.cancelled || finished) return;
                     if (data == null || "[DONE]".equals(data.trim())) return;
-                    String text = null;
+                    String text = null, reasoning = null;
                     try {
                         JsonObject o = JsonParser.parseString(data).getAsJsonObject();
                         if (anthropic) {
                             String t = o.has("type") ? o.get("type").getAsString() : "";
                             if ("message_start".equals(t) && o.has("message")) {
-                                JsonObject u = o.getAsJsonObject("message").has("usage")
-                                        ? o.getAsJsonObject("message").getAsJsonObject("usage") : null;
+                                JsonObject msg = o.getAsJsonObject("message");
+                                JsonObject u = msg.has("usage") ? msg.getAsJsonObject("usage") : null;
                                 if (u != null && u.has("input_tokens")) tin = u.get("input_tokens").getAsInt();
                             } else if ("content_block_delta".equals(t) && o.has("delta")) {
                                 JsonObject d = o.getAsJsonObject("delta");
                                 if (d.has("text")) text = d.get("text").getAsString();
+                                else if (d.has("thinking")) reasoning = d.get("thinking").getAsString();
                             } else if ("message_delta".equals(t) && o.has("usage")) {
                                 JsonObject u = o.getAsJsonObject("usage");
                                 if (u.has("output_tokens")) tout = u.get("output_tokens").getAsInt();
@@ -147,6 +148,10 @@ public final class ChatEngine {
                                         JsonObject d = c0.getAsJsonObject("delta");
                                         if (d.has("content") && !d.get("content").isJsonNull())
                                             text = d.get("content").getAsString();
+                                        if (d.has("reasoning_content") && !d.get("reasoning_content").isJsonNull())
+                                            reasoning = d.get("reasoning_content").getAsString();
+                                        else if (d.has("reasoning") && d.get("reasoning").isJsonPrimitive())
+                                            reasoning = d.get("reasoning").getAsString();
                                     }
                                 }
                             }
@@ -154,8 +159,14 @@ public final class ChatEngine {
                     } catch (Exception ignored) {
                         return;
                     }
+                    if (reasoning != null && !reasoning.isEmpty()) {
+                        timing.markFirst();
+                        final String r = reasoning;
+                        post(() -> { if (!h.cancelled) cb.onReasoning(r); });
+                    }
                     if (text != null && !text.isEmpty()) {
                         got = true;
+                        timing.markFirst();
                         chars += text.length();
                         final String t = text;
                         post(() -> { if (!h.cancelled) cb.onToken(t); });
@@ -168,7 +179,10 @@ public final class ChatEngine {
                     if (h.cancelled) return;
                     final int a = tin > 0 ? tin : estIn;
                     final int b = tout > 0 ? tout : chars / 4;
-                    post(() -> cb.onDone(a, b));
+                    final long first = timing.firstMs();
+                    final String ts = timing.summary() + (first >= 0 ? " | first token " + secs(first) : "")
+                            + " | total " + secs(timing.totalMs());
+                    post(() -> cb.onDone(a, b, ts, first));
                 }
 
                 @Override
@@ -193,12 +207,16 @@ public final class ChatEngine {
                     finished = true;
                     final String m = code != 0
                             ? "HTTP " + code + ": " + extractError(bodyText)
-                            : (t != null && t.getMessage() != null ? t.getMessage() : "Network error");
+                            : (t != null ? Net.explain(t) : "Network error");
                     post(() -> cb.onError(m));
                 }
             };
-            h.source = EventSources.createFactory(CLIENT).newEventSource(req, listener);
+            h.source = EventSources.createFactory(client).newEventSource(req, listener);
         });
+    }
+
+    static String secs(long ms) {
+        return ms < 1000 ? ms + "ms" : String.format("%.1fs", ms / 1000.0);
     }
 
     // ------------------------------------------------------------------ bodies
@@ -234,7 +252,7 @@ public final class ChatEngine {
                     part.add("image_url", iu);
                     parts.add(part);
                 } else {
-                    text.append("\n\n[File: ").append(a.name).append("]\n").append(AttachUtil.readText(a.path));
+                    text.append(AttachUtil.fileNote(a));
                 }
             }
             JsonObject tp = new JsonObject();
@@ -272,7 +290,7 @@ public final class ChatEngine {
                     part.add("source", src);
                     parts.add(part);
                 } else {
-                    text.append("\n\n[File: ").append(a.name).append("]\n").append(AttachUtil.readText(a.path));
+                    text.append(AttachUtil.fileNote(a));
                 }
             }
             JsonObject tp = new JsonObject();

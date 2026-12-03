@@ -135,19 +135,30 @@ public class ProviderEditActivity extends AppCompatActivity {
 
     // ------------------------------------------------------------------ fetch
 
+    private ModelFetcher.Task fetchTask;
+
     private void fetch() {
+        if (fetchTask != null) { // second tap cancels
+            fetchTask.cancel();
+            fetchTask = null;
+            progress.setVisibility(View.GONE);
+            btnFetch.setText("Fetch models");
+            tvStatus.setText("Cancelled.");
+            return;
+        }
         final String base = etBase.getText().toString().trim();
         if (base.isEmpty()) { Ui.toast(this, "Enter the base URL first"); return; }
         List<String> keys = parseLines(etKeys);
         String key = keys.isEmpty() ? "" : keys.get(0);
         progress.setVisibility(View.VISIBLE);
-        btnFetch.setEnabled(false);
-        tvStatus.setText("Fetching models...");
-        ModelFetcher.fetch(selectedType(), base, key, new ModelFetcher.Cb() {
+        btnFetch.setText("Cancel");
+        tvStatus.setText("Fetching models (gives up after 25 s)...");
+        fetchTask = ModelFetcher.fetch(selectedType(), base, key, new ModelFetcher.Cb() {
             @Override
-            public void ok(List<ModelFetcher.Item> items) {
+            public void ok(List<ModelFetcher.Item> items, String timing) {
+                fetchTask = null;
                 progress.setVisibility(View.GONE);
-                btnFetch.setEnabled(true);
+                btnFetch.setText("Fetch models");
                 Map<String, PModel> old = new HashMap<>();
                 for (PModel m : models) old.put(m.id, m);
                 List<PModel> merged = new ArrayList<>();
@@ -165,14 +176,15 @@ public class ProviderEditActivity extends AppCompatActivity {
                 merged.addAll(old.values()); // keep models that were typed by hand
                 models.clear();
                 models.addAll(merged);
-                tvStatus.setText("Fetched " + items.size() + " models (" + free + " free).");
+                tvStatus.setText("Fetched " + items.size() + " models (" + free + " free).  " + timing);
                 applyFilter();
             }
 
             @Override
             public void fail(String message) {
+                fetchTask = null;
                 progress.setVisibility(View.GONE);
-                btnFetch.setEnabled(true);
+                btnFetch.setText("Fetch models");
                 tvStatus.setText("Failed: " + message);
             }
         });

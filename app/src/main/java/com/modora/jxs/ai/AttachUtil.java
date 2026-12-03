@@ -92,6 +92,21 @@ public final class AttachUtil {
         }
     }
 
+    /** Text-like files are inlined; binaries (APK, zip...) are described so tools can open them by path. */
+    public static String fileNote(Att a) {
+        boolean text = (a.mime != null && a.mime.startsWith("text/")) || com.modora.jxs.util.Workspace.isTextName(a.name);
+        File f = new File(a.path);
+        if (text) {
+            try {
+                return "\n\n[File: " + a.name + "]\n" + readText(a.path);
+            } catch (IOException e) {
+                return "\n\n[File: " + a.name + " could not be read]";
+            }
+        }
+        return "\n\n[Attached file: " + a.name + " | " + com.modora.jxs.util.Workspace.human(f.length())
+                + " | path: " + a.path + " | open it with the apk_* or file tools]";
+    }
+
     public static String toJson(List<Att> list) {
         return list == null || list.isEmpty() ? "" : G.toJson(list);
     }

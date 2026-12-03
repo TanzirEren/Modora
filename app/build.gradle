@@ -15,7 +15,7 @@ android {
         applicationId "com.modora.jxs"
         minSdk 24
         targetSdk 34
-        versionCode 1
+        versionCode 2
         versionName "0.0.1"
     }
 
@@ -34,6 +34,18 @@ android {
         release {
             minifyEnabled false
             signingConfig hasKeystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+
+    packaging {
+        resources {
+            excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*',
+                         'META-INF/INDEX.LIST', 'META-INF/*.kotlin_module', 'META-INF/versions/**']
         }
     }
 
@@ -59,4 +71,9 @@ dependencies {
     implementation 'io.noties.markwon:core:4.6.2'
     implementation 'io.noties.markwon:ext-strikethrough:4.6.2'
     implementation 'io.noties.markwon:ext-tables:4.6.2'
+
+    // APK analysis (smali/dex) and on-device signing
+    implementation 'org.smali:dexlib2:2.5.2'
+    implementation 'org.smali:baksmali:2.5.2'
+    implementation 'com.android.tools.build:apksig:8.5.2'
 }

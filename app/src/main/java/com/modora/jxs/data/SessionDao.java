@@ -31,6 +31,9 @@ public interface SessionDao {
     @Query("UPDATE sessions SET projectId = 0 WHERE projectId = :pid")
     void clearProject(long pid);
 
+    @Query("DELETE FROM sessions")
+    void deleteAll();
+
     @Query("UPDATE sessions SET updatedAt = :t WHERE id = :id")
     void touch(long id, long t);
 }
